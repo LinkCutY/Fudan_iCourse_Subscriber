@@ -580,6 +580,41 @@ def _migrate_shard_schema(target: sqlite3.Connection) -> None:
             target.execute(f"ALTER TABLE shard.{table} DROP COLUMN {col}")
 
 
+def _shard_table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM shard.sqlite_master WHERE type='table' AND name=?",
+        (table,),
+    ).fetchone() is not None
+
+
+def _copy_shard_table(conn: sqlite3.Connection, table: str) -> None:
+    """Copy ``shard.<table>`` into ``main.<table>`` by column *name*.
+
+    Column *position* is not stable across schema versions: a column added
+    by ``ALTER TABLE`` lands at the end, while a fresh ``CREATE TABLE`` puts
+    it in the middle.  ``INSERT ... SELECT *`` maps by position, so an old
+    shard padded with ALTER TABLE would shift every later value into the
+    wrong column — the ``review``/``processed_at`` regression.  Intersect
+    the column lists by name instead.
+    """
+    if not _shard_table_exists(conn, table):
+        return
+    main_cols = [
+        row[1] for row in conn.execute(f"PRAGMA main.table_info('{table}')")
+    ]
+    shard_cols = {
+        row[1] for row in conn.execute(f"PRAGMA shard.table_info('{table}')")
+    }
+    cols = [col for col in main_cols if col in shard_cols]
+    if not cols:
+        return
+    col_list = ", ".join(cols)
+    conn.execute(
+        f"INSERT OR IGNORE INTO main.{table} ({col_list}) "
+        f"SELECT {col_list} FROM shard.{table}"
+    )
+
+
 def reassemble_database(
     index: dict, shards_dir: str, output_db: str, password: str,
 ) -> None:
@@ -615,41 +650,12 @@ def reassemble_database(
                 target.execute("ATTACH DATABASE ? AS shard", (tmp_path,))
                 try:
                     _migrate_shard_schema(target)
-                    target.execute(
-                        "INSERT OR IGNORE INTO main.courses "
-                        "SELECT * FROM shard.courses"
-                    )
-                    target.execute(
-                        "INSERT OR IGNORE INTO main.lectures "
-                        "SELECT * FROM shard.lectures"
-                    )
-                    target.execute(
-                        "INSERT OR IGNORE INTO main.ppt_pages "
-                        "SELECT * FROM shard.ppt_pages"
-                    )
-                    # ``course_reviews`` is newer than the sharded format;
-                    # shards written before it shipped have no such table.
-                    has_course_reviews = target.execute(
-                        "SELECT 1 FROM shard.sqlite_master "
-                        "WHERE type='table' AND name='course_reviews'"
-                    ).fetchone()
-                    if has_course_reviews:
-                        target.execute(
-                            "INSERT OR IGNORE INTO main.course_reviews "
-                            "SELECT * FROM shard.course_reviews"
-                        )
-                    # all_courses and meta are only ever populated in
-                    # the meta shard, but INSERT OR IGNORE makes this
-                    # safe even if a course-data shard happened to
-                    # carry rows for them (legacy shards do).
-                    target.execute(
-                        "INSERT OR IGNORE INTO main.all_courses "
-                        "SELECT * FROM shard.all_courses"
-                    )
-                    target.execute(
-                        "INSERT OR IGNORE INTO main.meta "
-                        "SELECT * FROM shard.meta"
-                    )
+                    # Always copy by column name — never by position.
+                    # ``course_reviews`` may be absent from older shards;
+                    # the helper skips missing tables safely.
+                    for table in ("courses", "lectures", "ppt_pages",
+                                  "course_reviews", "all_courses", "meta"):
+                        _copy_shard_table(target, table)
                     target.commit()
                 finally:
                     target.execute("DETACH DATABASE shard")

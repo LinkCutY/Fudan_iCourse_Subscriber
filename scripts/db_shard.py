@@ -19,6 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.data.crypto_box import derive_new_password
+from src.data.repair import repair_shifted_review_columns
 from src.data.sharder import (
     INDEX_FILENAME,
     SHARDS_DIR,
@@ -56,6 +57,12 @@ def _cmd_reassemble(input_dir: str, db_path: str):
     index = load_index(index_path, pw)
     shards_dir = os.path.join(input_dir, SHARDS_DIR)
     reassemble_database(index, shards_dir, db_path, pw)
+    repaired = repair_shifted_review_columns(db_path)
+    if repaired:
+        print(
+            f"repaired {repaired} lecture row(s) from the "
+            "review-column reassembly shift"
+        )
     n = len(index["shards"])
     print(f"reassembled {n} shard(s) → {db_path}")
 

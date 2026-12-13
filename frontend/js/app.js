@@ -381,6 +381,10 @@ document.addEventListener("alpine:init", () => {
         this.courseReviewLectures = this.lectures.filter(
           (lec) => lec.review && lec.review.trim()
         );
+        // A course sheet without any valid per-lecture review is a leftover
+        // from the old column-shift bug (or an incomplete backfill); show
+        // the "not generated yet" state instead of the stale sheet.
+        if (!this.courseReviewLectures.length) this.currentCourseReview = null;
       }
       else if (view === "detail" && params.subId) {
         this.currentLecture = ICS.db.getLecture(params.subId);

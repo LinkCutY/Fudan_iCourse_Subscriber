@@ -162,6 +162,13 @@ async function _attachShard(shardBytes) {
   }
 }
 
+function _isTimestampReview(value) {
+  // Signature of the old shard-reassembly column shift: an ISO timestamp
+  // stored in the review column.  Hide it until the backend repair clears it.
+  return typeof value === "string"
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(value.trim());
+}
+
 function _deriveState(row) {
   // "no_video" is a soft error stage the backend records when the lecture
   // has no playable video yet (it retries a few runs in case the recording
@@ -193,7 +200,9 @@ function _getCourses(db = _db) {
   return _queryAll(`
     SELECT c.course_id AS course_id, c.title AS title, c.teacher AS teacher,
            COUNT(CASE WHEN l.summary IS NOT NULL THEN 1 END) AS summary_count,
-           COUNT(CASE WHEN l.review IS NOT NULL AND l.review != '' THEN 1 END) AS review_count,
+           COUNT(CASE WHEN l.review IS NOT NULL AND l.review != ''
+                       AND l.review NOT GLOB '????-??-??T??:??:??*'
+                      THEN 1 END) AS review_count,
            COUNT(l.sub_id) AS total_count,
            MAX(l.processed_at) AS last_updated
     FROM courses c
@@ -229,6 +238,11 @@ function _getLectures(courseId) {
   `, [courseId]);
   return _sortLectureRows(rows).map((r) => {
     r.state = _deriveState(r);
+    if (_isTimestampReview(r.review)) {
+      r.review = null;
+      r.review_model = null;
+      r.review_at = null;
+    }
     delete r.transcript;
     return r;
   });
@@ -259,6 +273,11 @@ function _getLecture(subId, db = _db) {
   `, [subId], db);
   if (!rows.length) return null;
   rows[0].state = _deriveState(rows[0]);
+  if (_isTimestampReview(rows[0].review)) {
+    rows[0].review = null;
+    rows[0].review_model = null;
+    rows[0].review_at = null;
+  }
   return rows[0];
 }
 

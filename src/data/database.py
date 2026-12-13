@@ -434,7 +434,8 @@ class Database:
                    FROM lectures l
                    JOIN courses c ON c.course_id = l.course_id
                    WHERE l.summary IS NOT NULL AND l.summary != ''
-                     AND (l.review IS NULL OR l.review = '')
+                     AND (l.review IS NULL OR l.review = ''
+                          OR l.review GLOB '????-??-??T??:??:??*')
                    ORDER BY l.processed_at DESC, CAST(l.sub_id AS INTEGER) DESC
                    LIMIT ?""",
                 (lim,),

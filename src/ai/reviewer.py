@@ -22,6 +22,7 @@ orchestration loop unit-testable without network access or API keys.
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -42,6 +43,15 @@ COURSE_REVIEW_MAX_CHARS = 4000
 # retrying every lecture.  Three consecutive all-provider failures is
 # enough to stop this pass; the next scheduled run tries again.
 MAX_CONSECUTIVE_FAILURES = 3
+
+# A review should start with Markdown, never with an ISO timestamp.  A
+# timestamp here is the signature of the old shard-reassembly column shift;
+# treat it as "no review" so it can never reach the course-review prompt.
+_TIMESTAMP_REVIEW_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+
+def is_timestamp_review(text: str | None) -> bool:
+    return bool(_TIMESTAMP_REVIEW_RE.match((text or "").strip()))
 
 
 LECTURE_REVIEW_SYSTEM_PROMPT = r"""你是一位擅长考前突击的课程助教。用户会给你一份课堂详细笔记，请把它压缩成一份用于期末复习的“复习速览”。
@@ -77,7 +87,6 @@ def lecture_review_target_chars(summary_chars: int) -> int:
     target = max(0, int(summary_chars)) // REVIEW_RATIO
     return max(LECTURE_REVIEW_MIN_CHARS,
                min(LECTURE_REVIEW_MAX_CHARS, target))
-
 
 def course_review_target_chars(total_chars: int) -> int:
     """Target length for the course-level sheet (~1/5, clamped)."""
@@ -216,6 +225,7 @@ def generate_reviews(db: "Database", summarizer: "Summarizer",
         reviewed = [
             lec for lec in lectures
             if (lec.get("review") or "").strip()
+            and not is_timestamp_review(lec.get("review"))
         ]
         if not reviewed:
             continue
