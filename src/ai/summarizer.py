@@ -88,19 +88,21 @@ class Summarizer:
             for p in self.providers
         }
 
-    def _call_llm(self, client: OpenAI, model: str,
-                  title: str, content: str) -> str:
+    def _call_llm_with_prompt(self, client: OpenAI, model: str,
+                              system_prompt: str, user_content: str,
+                              kind: str = "summary") -> str:
+        """One chat-completion call with an arbitrary system prompt.
+
+        Shared by the detailed summary and both review-condensation passes;
+        provider fallback/selection lives in ``_run_fallback`` so every
+        caller gets the same behaviour.
+        """
         t0 = time.time()
         response = client.chat.completions.create(
             model=model,
             messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    # 注意：这里的 1:7 与 system prompt 中声称的 1:8 不一致是有意为之
-                    # （给模型一个略偏长的信号修正其实际输出偏短的倾向），勿"修复"。
-                    "content": f"以下是课程《{title}》的录音文本，根据长度，你应该输出的字符数大约为{len(content) // 7}字，请开始总结：\n\n{content}",
-                },
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
             ],
             # temperature=0.3,
             timeout=180,
@@ -117,18 +119,53 @@ class Summarizer:
         usage = getattr(response, "usage", None)
         if usage is not None:
             print(
-                f"[Summarizer] Done ({model}): "
-                f"{len(content)} chars input → {len(result)} chars output"
+                f"[Summarizer] {kind} done ({model}): "
+                f"{len(user_content)} chars input → {len(result)} chars output"
                 f" in {elapsed:.0f}s "
                 f"(tokens: prompt={getattr(usage,'prompt_tokens','?')}, "
                 f"completion={getattr(usage,'completion_tokens','?')})"
             )
         else:
             print(
-                f"[Summarizer] Done ({model}): {len(content)} chars input"
+                f"[Summarizer] {kind} done ({model}): "
+                f"{len(user_content)} chars input"
                 f" → {len(result)} chars output in {elapsed:.0f}s"
             )
         return result
+
+    def _call_llm(self, client: OpenAI, model: str,
+                  title: str, content: str) -> str:
+        # 注意：这里的 1:7 与 system prompt 中声称的 1:8 不一致是有意为之
+        # （给模型一个略偏长的信号修正其实际输出偏短的倾向），勿"修复"。
+        user_content = (
+            f"以下是课程《{title}》的录音文本，根据长度，你应该输出的字符数"
+            f"大约为{len(content) // 7}字，请开始总结：\n\n{content}"
+        )
+        return self._call_llm_with_prompt(
+            client, model, SYSTEM_PROMPT, user_content, kind="summary",
+        )
+
+    def _run_fallback(self, system_prompt: str, user_content: str,
+                      kind: str) -> tuple[str, str]:
+        """Try every provider/model in order; return the first success."""
+        errors = []
+        for provider in self.providers:
+            client = self._clients[provider["name"]]
+            for model in provider["models"]:
+                model_id = f"{provider['name']}/{model}"
+                try:
+                    result = self._call_llm_with_prompt(
+                        client, model, system_prompt, user_content, kind=kind,
+                    )
+                    return (result, model_id)
+                except Exception as e:
+                    print(f"[Summarizer] {model_id} failed: "
+                          f"{type(e).__name__}: {e}")
+                    errors.append(f"{model_id}: {e}")
+
+        raise RuntimeError(
+            "All LLM models failed:\n" + "\n".join(errors)
+        )
 
     def summarize(self, title: str, content: str) -> tuple[str, str]:
         """Summarize lecture, trying providers in MODEL_PROVIDERS order.
@@ -141,19 +178,41 @@ class Summarizer:
         if not content or not content.strip():
             return ("（内容为空）", "")
 
-        errors = []
-        for provider in self.providers:
-            client = self._clients[provider["name"]]
-            for model in provider["models"]:
-                model_id = f"{provider['name']}/{model}"
-                try:
-                    result = self._call_llm(client, model, title, content)
-                    return (result, model_id)
-                except Exception as e:
-                    print(f"[Summarizer] {model_id} failed: "
-                          f"{type(e).__name__}: {e}")
-                    errors.append(f"{model_id}: {e}")
+        # 1:7 is intentional; see _call_llm.
+        user_content = (
+            f"以下是课程《{title}》的录音文本，根据长度，你应该输出的字符数"
+            f"大约为{len(content) // 7}字，请开始总结：\n\n{content}"
+        )
+        return self._run_fallback(SYSTEM_PROMPT, user_content, "summary")
 
-        raise RuntimeError(
-            "All LLM models failed:\n" + "\n".join(errors)
+    def review_lecture(self, course_title: str, sub_title: str,
+                       summary: str, target_chars: int) -> tuple[str, str]:
+        """Condense one detailed summary into a short exam-review note."""
+        from src.ai.reviewer import (
+            LECTURE_REVIEW_SYSTEM_PROMPT,
+            build_lecture_review_input,
+        )
+
+        if not summary or not summary.strip():
+            return ("（内容为空）", "")
+        user_content = build_lecture_review_input(
+            course_title, sub_title, summary, target_chars,
+        )
+        return self._run_fallback(
+            LECTURE_REVIEW_SYSTEM_PROMPT, user_content, "lecture review",
+        )
+
+    def review_course(self, course_title: str, lectures: list[dict],
+                      target_chars: int) -> tuple[str, str]:
+        """Merge per-lecture reviews into a course-level exam sheet."""
+        from src.ai.reviewer import (
+            COURSE_REVIEW_SYSTEM_PROMPT,
+            build_course_review_input,
+        )
+
+        user_content = build_course_review_input(
+            course_title, lectures, target_chars,
+        )
+        return self._run_fallback(
+            COURSE_REVIEW_SYSTEM_PROMPT, user_content, "course review",
         )

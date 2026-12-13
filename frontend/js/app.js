@@ -125,12 +125,13 @@ function _formatTimestamp(seconds) {
   return pad(m) + ":" + pad(s);
 }
 
-/* Three-state detail view: summary → transcript → ppt → summary.
+/* Four-state detail view: summary → review → transcript → ppt → summary.
    The button label always shows the *next* state so the user can read it
    as an action ("切换到转录"). */
-const _DETAIL_VIEW_CYCLE = ["summary", "transcript", "ppt"];
+const _DETAIL_VIEW_CYCLE = ["summary", "review", "transcript", "ppt"];
 const _DETAIL_VIEW_LABEL = {
   summary: "摘要",
+  review: "复习",
   transcript: "转录",
   ppt: "PPT 识别",
 };
@@ -251,6 +252,7 @@ document.addEventListener("alpine:init", () => {
     courses: [], lectures: [],
     currentCourse: null, currentLecture: null,
     currentPptPages: [],
+    currentCourseReview: null, courseReviewLectures: [],
     detailView: "summary",
     searchQuery: "", searchResults: [],
     searchCourseFilterQuery: "", searchSelectedCourseIds: [],
@@ -262,6 +264,7 @@ document.addEventListener("alpine:init", () => {
     setupError: "", setupTesting: false,
     settingsForm: {}, showSecrets: {},
     exportDialogOpen: false, exportSelection: {}, exportingPdf: false,
+    exportReview: false,
     deleteDialogOpen: false, deleteSelection: {}, deletingCourses: false,
     repoOwner: "", repoName: "", dataBranch: "data",
     _history: [],
@@ -371,6 +374,14 @@ document.addEventListener("alpine:init", () => {
         this.currentCourse = this.courses.find(x => x.course_id === params.courseId) || { course_id: params.courseId, title: "...", teacher: "" };
         this.lectures = ICS.db.getLectures(params.courseId);
       }
+      else if (view === "review" && params.courseId) {
+        this.currentCourse = this.courses.find(x => x.course_id === params.courseId) || { course_id: params.courseId, title: "...", teacher: "" };
+        this.lectures = ICS.db.getLectures(params.courseId);
+        this.currentCourseReview = ICS.db.getCourseReview(params.courseId);
+        this.courseReviewLectures = this.lectures.filter(
+          (lec) => lec.review && lec.review.trim()
+        );
+      }
       else if (view === "detail" && params.subId) {
         this.currentLecture = ICS.db.getLecture(params.subId);
         this.currentPptPages = this.currentLecture
@@ -413,6 +424,20 @@ document.addEventListener("alpine:init", () => {
     },
 
     openCourse(id) { this.navigate("lectures", { courseId: id }); },
+    openCourseReview() {
+      if (!this.currentCourse) return;
+      this.navigate("review", { courseId: this.currentCourse.course_id });
+    },
+    hasReviews() {
+      return (this.lectures || []).some(
+        (lec) => lec.review && lec.review.trim()
+      );
+    },
+    reviewCount() {
+      return (this.lectures || []).filter(
+        (lec) => lec.review && lec.review.trim()
+      ).length;
+    },
     openLecture(id, detailView) { this.navigate("detail", { subId: id, detailView }); },
 
     /* Prev/next within the current course's lecture list.  Lectures are
@@ -482,11 +507,21 @@ document.addEventListener("alpine:init", () => {
     formatPptTimestamp(sec) { return _formatTimestamp(sec); },
 
     getExportableLectures() {
-      return (this.lectures || []).filter((lec) => lec.summary && lec.summary.trim());
+      var list = (this.lectures || []).filter(
+        (lec) => lec.summary && lec.summary.trim()
+      );
+      // Review export only offers lectures that actually have a condensed
+      // note, so the exported file never silently falls back to the long
+      // summary the user is trying to avoid.
+      if (this.exportReview) {
+        list = list.filter((lec) => lec.review && lec.review.trim());
+      }
+      return list;
     },
     openExportDialog() {
       const list = this.getExportableLectures();
       if (!list.length) { this._toast("No summarized lectures to export", "error"); return; }
+      this.exportReview = false;
       this.exportSelection = {};
       list.forEach((lec) => { this.exportSelection[lec.sub_id] = true; });
       this.exportDialogOpen = true;
@@ -529,14 +564,22 @@ document.addEventListener("alpine:init", () => {
       }
       this.exportingPdf = true;
       try {
-        const subIds = selected.map((lec) => String(lec.sub_id)).join(",");
+        const all = this.getExportableLectures();
+        // A full-course review export omits sub_ids so the backend can
+        // prepend the course-level exam sheet.  A subset only exports the
+        // selected per-lecture notes.
+        const subIds = (this.exportReview && selected.length === all.length)
+          ? ""
+          : selected.map((lec) => String(lec.sub_id)).join(",");
         await ICS.github.triggerExportWorkflow(
           this.repoOwner, this.repoName, "main", creds.token,
-          this.currentCourse.course_id, "PDF", subIds
+          this.currentCourse.course_id, "PDF", subIds, this.exportReview
         );
         this.exportDialogOpen = false;
         this._toast(
-          "已触发后台导出，PDF 将在 1-3 分钟内发送到 RECEIVER_EMAIL",
+          this.exportReview
+            ? "已触发复习版导出，PDF 将在 1-3 分钟内发送到 RECEIVER_EMAIL"
+            : "已触发后台导出，PDF 将在 1-3 分钟内发送到 RECEIVER_EMAIL",
           "success"
         );
       } catch (e) {
@@ -547,7 +590,7 @@ document.addEventListener("alpine:init", () => {
     },
 
     async exportSelectedToClipboard() {
-      // Client-side markdown export: concatenate transcript + summary
+      // Client-side markdown export: concatenate summary/review content
       // for selected lectures and copy to clipboard.  No server needed.
       var selected = this.getExportableLectures().filter(
         function (lec) { return this.exportSelection[lec.sub_id]; }, this
@@ -556,15 +599,35 @@ document.addEventListener("alpine:init", () => {
         this._toast("请至少选择一节课程", "error");
         return;
       }
+      var reviewMode = this.exportReview;
+      var all = this.getExportableLectures();
+      var includeCourseSheet = reviewMode && selected.length === all.length
+        && this.currentCourseReview && this.currentCourseReview.content;
       var lines = [
-        "# " + (this.currentCourse?.title || "课程摘要"),
+        "# " + (this.currentCourse?.title || "课程摘要")
+          + (reviewMode ? " · 期末复习" : ""),
         "",
       ];
+      if (includeCourseSheet) {
+        lines.push("## 课程复习提纲");
+        lines.push("");
+        lines.push(this.currentCourseReview.content);
+        lines.push("");
+        lines.push("---");
+        lines.push("");
+      }
       for (var i = 0; i < selected.length; i++) {
         var lec = selected[i];
         lines.push("## " + (lec.sub_title || "Untitled") + "（" + (lec.date || "") + "）");
         lines.push("");
-        if (lec.summary) {
+        if (reviewMode) {
+          if (lec.review) {
+            lines.push("### 复习速览");
+            lines.push("");
+            lines.push(lec.review);
+            lines.push("");
+          }
+        } else if (lec.summary) {
           lines.push("### 摘要");
           lines.push("");
           lines.push(lec.summary);
@@ -576,7 +639,8 @@ document.addEventListener("alpine:init", () => {
       try {
         await navigator.clipboard.writeText(lines.join("\n"));
         this._toast(
-          "已复制 " + selected.length + " 节课的 Markdown 到剪贴板",
+          "已复制 " + selected.length + " 节课的"
+            + (reviewMode ? "复习版" : "") + " Markdown 到剪贴板",
           "success"
         );
       } catch (e) {

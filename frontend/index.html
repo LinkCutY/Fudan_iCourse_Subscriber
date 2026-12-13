@@ -26,7 +26,7 @@
 
   <!-- Left: back arrow or logo -->
   <div class="flex items-center gap-2 min-w-0">
-    <button x-show="['lectures','detail','settings','subscriptions','agent'].includes(view)"
+    <button x-show="['lectures','detail','review','settings','subscriptions','agent'].includes(view)"
             @click="goBack()" class="p-1 -ml-1 text-gray-600 hover:text-gray-900 flex-shrink-0">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/>
@@ -35,6 +35,7 @@
     <h1 class="text-base font-bold text-gray-800 truncate" x-text="
       view === 'lectures' ? currentCourse?.title :
       view === 'detail'   ? currentLecture?.sub_title :
+      view === 'review'   ? (currentCourse?.title || '') + ' · 期末复习' :
       view === 'agent' ? '课程问答' :
       view === 'settings' ? 'Settings' :
       view === 'subscriptions' ? '编辑订阅' :
@@ -46,7 +47,7 @@
   <div class="hidden md:flex items-center gap-1 ml-6">
     <button @click="_go('courses')"
             class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors"
-            :class="['courses','lectures','detail'].includes(view)
+            :class="['courses','lectures','detail','review'].includes(view)
               ? 'bg-blue-50 text-blue-600'
               : 'text-gray-500 hover:text-gray-800 hover:bg-gray-100'">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -133,11 +134,11 @@
 </header>
 
 <!-- Mobile bottom nav (hidden on desktop) -->
-<nav x-show="['courses','lectures','detail','search','settings','subscriptions','agent'].includes(view)"
+<nav x-show="['courses','lectures','detail','review','search','settings','subscriptions','agent'].includes(view)"
      class="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 safe-bottom z-30">
   <div class="flex justify-around py-2">
     <button @click="_go('courses')" class="flex flex-col items-center gap-0.5 px-2 sm:px-4 py-1"
-            :class="['courses','lectures','detail'].includes(view) ? 'text-blue-600' : 'text-gray-400'">
+            :class="['courses','lectures','detail','review'].includes(view) ? 'text-blue-600' : 'text-gray-400'">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round"
               d="M12 6.042A8.967 8.967 0 006 3.75c-1.052 0-2.062.18-3 .512v14.25A8.987 8.987 0 016 18c2.305 0 4.408.867 6 2.292m0-14.25a8.966 8.966 0 016-2.292c1.052 0 2.062.18 3 .512v14.25A8.987 8.987 0 0018 18a8.967 8.967 0 00-6 2.292m0-14.25v14.25"/>
@@ -316,6 +317,28 @@
   <div x-show="view === 'lectures'" class="view-enter max-w-2xl mx-auto p-4">
     <p x-show="currentCourse?.teacher" class="text-sm text-gray-500 mb-3" x-text="currentCourse?.teacher"></p>
 
+    <!-- Exam-review entry point: course-level sheet + per-lecture notes -->
+    <div x-show="lectures.length > 0" class="mb-4">
+      <button @click="openCourseReview()"
+              :disabled="!hasReviews()"
+              class="w-full text-left rounded-xl border p-4 transition-shadow"
+              :class="hasReviews()
+                ? 'bg-gradient-to-r from-amber-50 to-white border-amber-200 hover:shadow-md active:bg-amber-50'
+                : 'bg-gray-50 border-gray-100 opacity-70 cursor-default'">
+        <div class="flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="font-semibold text-gray-800 text-sm">期末复习 · 浓缩提纲</h3>
+            <p class="text-xs text-gray-500 mt-1"
+               x-text="hasReviews()
+                 ? (reviewCount() + ' 节课的复习速览已生成，按主题整合成考前提纲')
+                 : '复习版尚未生成；工作流下次运行后会自动生成'"></p>
+          </div>
+          <span class="flex-shrink-0 text-blue-600 text-sm font-medium"
+                x-show="hasReviews()">查看 →</span>
+        </div>
+      </button>
+    </div>
+
     <div x-show="lectures.length === 0" class="text-center py-16 text-gray-400">
       <p>No lectures recorded yet.</p>
     </div>
@@ -354,6 +377,53 @@
     </div>
   </div>
 
+  <!-- ─── COURSE REVIEW ─── -->
+  <div x-show="view === 'review'" class="view-enter max-w-2xl mx-auto p-4">
+    <!-- Course-level exam sheet -->
+    <div x-show="currentCourseReview?.content" class="mb-6">
+      <div class="flex items-center justify-between gap-3 mb-2">
+        <h2 class="text-base font-bold text-gray-800">课程复习提纲</h2>
+        <span class="text-[10px] text-gray-400 flex-shrink-0"
+              x-text="currentCourseReview?.generated_at
+                ? '生成于 ' + relTime(currentCourseReview.generated_at) : ''"></span>
+      </div>
+      <p x-show="currentCourseReview?.model" class="text-xs text-gray-400 mb-3"
+         x-text="'AI 整合自各课次复习速览 · ' + (currentCourseReview?.model || '')"></p>
+      <div class="prose"
+           x-html="renderMd(currentCourseReview?.content || '')"
+           x-effect="view === 'review' && $nextTick(() => activateKaTeX($el))">
+      </div>
+    </div>
+
+    <!-- First run after enabling the feature, or while backfill is in progress -->
+    <div x-show="!currentCourseReview?.content"
+         class="bg-amber-50 border border-amber-200 rounded-lg p-4 text-sm text-amber-900 mb-6 leading-relaxed">
+      课程级复习提纲尚未生成。工作流会在下次运行后自动整合各课次的复习速览；下面可以先看已经生成的单课复习版。
+    </div>
+
+    <!-- Per-lecture review notes -->
+    <h3 class="font-semibold text-gray-800 text-sm mb-2"
+        x-show="courseReviewLectures.length > 0">各课次复习速览</h3>
+    <div class="space-y-2">
+      <template x-for="lec in courseReviewLectures" :key="lec.sub_id">
+        <details class="bg-white rounded-lg border border-gray-100 overflow-hidden">
+          <summary class="cursor-pointer px-4 py-3 text-sm font-medium text-gray-800 flex items-center justify-between gap-3 hover:bg-gray-50">
+            <span class="truncate" x-text="lec.sub_title || 'Untitled'"></span>
+            <span class="text-[10px] text-gray-400 flex-shrink-0" x-text="lec.date || ''"></span>
+          </summary>
+          <div class="px-4 pb-4 prose border-t border-gray-50 pt-3"
+               x-html="renderMd(lec.review || '')"
+               x-effect="$nextTick(() => activateKaTeX($el))">
+          </div>
+        </details>
+      </template>
+    </div>
+    <p x-show="courseReviewLectures.length === 0"
+       class="text-sm text-gray-400 text-center py-8">
+      暂无复习速览。工作流下次运行后会自动生成。
+    </p>
+  </div>
+
   <!-- ─── DETAIL (read mode) ─── -->
   <div x-show="view === 'detail'" class="view-enter max-w-2xl mx-auto p-4">
     <template x-if="currentLecture">
@@ -362,6 +432,10 @@
         <p x-show="detailView === 'summary' && currentLecture.summary_model"
            class="text-xs text-gray-400 mb-4">
           Generated by <span x-text="currentLecture.summary_model"></span>
+        </p>
+        <p x-show="detailView === 'review' && currentLecture.review_at"
+           class="text-xs text-gray-400 mb-4">
+          AI 复习速览 · 约 1/5 长度<span x-show="currentLecture.review_model"> · <span x-text="currentLecture.review_model"></span></span>
         </p>
 
         <!-- Prev / next lecture nav (top) -->
@@ -387,6 +461,19 @@
              class="prose"
              x-html="renderMd(currentLecture.summary || '')"
              x-effect="detailView === 'summary' && currentLecture && $nextTick(() => activateKaTeX($el))">
+        </div>
+
+        <!-- Condensed exam review -->
+        <div x-show="detailView === 'review'">
+          <div x-show="currentLecture.review"
+               class="prose"
+               x-html="renderMd(currentLecture.review || '')"
+               x-effect="detailView === 'review' && currentLecture && $nextTick(() => activateKaTeX($el))">
+          </div>
+          <div x-show="!currentLecture.review"
+               class="text-sm text-gray-400 bg-gray-50 border border-gray-100 rounded-lg p-4">
+            该课次暂无复习版。工作流下次运行后会自动生成；也可以先看详细摘要。
+          </div>
         </div>
 
         <!-- Transcript -->
@@ -1077,6 +1164,18 @@
       <span class="text-xs text-gray-500" x-text="'已选 ' + selectedExportCount() + ' / ' + getExportableLectures().length"></span>
     </div>
 
+    <!-- Review-mode switch: condensed notes instead of long summaries -->
+    <label class="flex items-start gap-3 px-4 py-3 border-b border-gray-100 cursor-pointer hover:bg-gray-50">
+      <input type="checkbox" x-model="exportReview"
+             class="mt-0.5 rounded border-gray-300 text-amber-600 focus:ring-amber-400">
+      <span class="min-w-0">
+        <span class="text-sm font-medium text-gray-800">导出复习版（浓缩）</span>
+        <span class="block text-xs text-gray-500 mt-0.5">
+          使用约 1/5 长度的复习速览；全选时会在开头附上课程级复习提纲。
+        </span>
+      </span>
+    </label>
+
     <div class="overflow-y-auto px-4 py-3 space-y-2">
       <template x-for="lec in getExportableLectures()" :key="lec.sub_id">
         <label class="flex items-start gap-3 p-3 border border-gray-100 rounded-lg hover:bg-gray-50 cursor-pointer">
@@ -1085,17 +1184,18 @@
                  @change="toggleLectureSelection(lec.sub_id, $event.target.checked)">
           <div class="min-w-0">
             <p class="text-sm font-medium text-gray-800 truncate" x-text="lec.sub_title || 'Untitled'"></p>
-            <p class="text-xs text-gray-500 mt-1 line-clamp-2" x-text="snippet(lec.summary, 100)"></p>
+            <p class="text-xs text-gray-500 mt-1 line-clamp-2"
+               x-text="snippet(exportReview ? (lec.review || '') : lec.summary, 100)"></p>
           </div>
         </label>
       </template>
-      <p x-show="getExportableLectures().length === 0" class="text-sm text-gray-500 text-center py-8">
-        当前课程暂无可导出的摘要。
+      <p x-show="getExportableLectures().length === 0" class="text-sm text-gray-500 text-center py-8"
+         x-text="exportReview ? '当前课程暂无可导出的复习速览。' : '当前课程暂无可导出的摘要。'">
       </p>
     </div>
 
     <div class="px-4 py-2 bg-blue-50 border-t border-blue-100 text-xs text-blue-800 leading-relaxed space-y-1">
-      <p>[MD] <strong>复制 Markdown</strong>：导出所选课次的摘要到剪贴板，纯浏览器端操作，无需网络。</p>
+      <p>[MD] <strong>复制 Markdown</strong>：导出所选课次的<span x-text="exportReview ? '复习速览' : '摘要'"></span>到剪贴板，纯浏览器端操作，无需网络。</p>
       <p>[PDF] <strong>触发后台导出</strong>：通过 GitHub Actions 生成 PDF，发送到 RECEIVER_EMAIL。预计 1-3 分钟。</p>
     </div>
 

@@ -181,6 +181,10 @@ jobs:
           SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
+          # Optional review-condensation knobs (empty = defaults: enabled,
+          # 60 lectures per run).  Set them as repository secrets.
+          REVIEW_ENABLED: ${{ secrets.REVIEW_ENABLED }}
+          REVIEW_MAX_PER_RUN: ${{ secrets.REVIEW_MAX_PER_RUN }}
           # All secrets, JSON-encoded. provider_env.py exports only the
           # vars named by config.MODEL_PROVIDERS (api_key_env /
           # base_url_env), so user-defined providers with custom env-var

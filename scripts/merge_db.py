@@ -75,9 +75,11 @@ def merge(local_path: str, remote_path: str):
             conn.execute("""
                 INSERT OR IGNORE INTO main.lectures
                     (sub_id, course_id, sub_title, date, transcript, summary,
+                     review, review_model, review_at,
                      processed_at, emailed_at, error_msg, error_count, error_stage,
                      summary_model)
                 SELECT sub_id, course_id, sub_title, date, transcript, summary,
+                       review, review_model, review_at,
                        processed_at, emailed_at, error_msg, error_count, error_stage,
                        summary_model
                 FROM local.lectures
@@ -91,6 +93,9 @@ def merge(local_path: str, remote_path: str):
                     transcript    = COALESCE(l.transcript,    main.lectures.transcript),
                     summary       = COALESCE(l.summary,       main.lectures.summary),
                     summary_model = COALESCE(l.summary_model, main.lectures.summary_model),
+                    review        = COALESCE(l.review,        main.lectures.review),
+                    review_model  = COALESCE(l.review_model,  main.lectures.review_model),
+                    review_at     = COALESCE(l.review_at,     main.lectures.review_at),
                     processed_at  = COALESCE(l.processed_at,  main.lectures.processed_at),
                     emailed_at    = COALESCE(l.emailed_at,    main.lectures.emailed_at),
                     error_msg = CASE
@@ -152,6 +157,28 @@ def merge(local_path: str, remote_path: str):
                         dept        = excluded.dept,
                         last_seen_at = excluded.last_seen_at
                     WHERE excluded.last_seen_at > all_courses.last_seen_at
+                """)
+
+            # 7) course_reviews: generated from lecture reviews.  Take the
+            #    side with the newer ``generated_at`` so a concurrent run's
+            #    fresher course sheet isn't clobbered by a stale local one.
+            has_course_reviews = conn.execute(
+                "SELECT 1 FROM local.sqlite_master "
+                "WHERE type='table' AND name='course_reviews'"
+            ).fetchone()
+            if has_course_reviews:
+                conn.execute("""
+                    INSERT INTO main.course_reviews
+                        (course_id, content, source_hash, model, generated_at)
+                    SELECT course_id, content, source_hash, model, generated_at
+                    FROM local.course_reviews
+                    WHERE true
+                    ON CONFLICT(course_id) DO UPDATE SET
+                        content      = excluded.content,
+                        source_hash  = excluded.source_hash,
+                        model        = excluded.model,
+                        generated_at = excluded.generated_at
+                    WHERE excluded.generated_at > course_reviews.generated_at
                 """)
 
     finally:

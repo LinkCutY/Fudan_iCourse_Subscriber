@@ -20,6 +20,11 @@ on:
         required: false
         type: string
         default: ""
+      review:
+        description: "Export condensed exam-review notes instead of detailed summaries"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -145,6 +150,7 @@ jobs:
           RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
           EXPORT_COURSE_ID: ${{ inputs.course_id }}
           EXPORT_SUB_IDS: ${{ inputs.sub_ids }}
+          EXPORT_REVIEW: ${{ inputs.review }}
         run: |
           case "${{ inputs.export_type }}" in
             "HTML")
@@ -157,10 +163,14 @@ jobs:
               EXPORT_FLAG="--md"
               ;;
           esac
+          REVIEW_FLAG=""
+          if [ "$EXPORT_REVIEW" = "true" ]; then
+            REVIEW_FLAG="--review"
+          fi
           if [ -n "$EXPORT_SUB_IDS" ]; then
-            python scripts/export_course.py --course-id "$EXPORT_COURSE_ID" --sub-ids "$EXPORT_SUB_IDS" $EXPORT_FLAG
+            python scripts/export_course.py --course-id "$EXPORT_COURSE_ID" --sub-ids "$EXPORT_SUB_IDS" $EXPORT_FLAG $REVIEW_FLAG
           else
-            python scripts/export_course.py --course-id "$EXPORT_COURSE_ID" $EXPORT_FLAG
+            python scripts/export_course.py --course-id "$EXPORT_COURSE_ID" $EXPORT_FLAG $REVIEW_FLAG
           fi
 
   request-cleanup:

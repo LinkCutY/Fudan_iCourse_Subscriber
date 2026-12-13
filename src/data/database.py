@@ -392,6 +392,100 @@ class Database:
                 (summary, model, sub_id),
             )
 
+    # ── Exam-review data ────────────────────────────────────────────────
+
+    def update_review(self, sub_id: str, review: str, model: str):
+        """Save the condensed exam-review version of a lecture."""
+        with self._lock, self.conn:
+            self.conn.execute(
+                """UPDATE lectures
+                   SET review = ?, review_model = ?, review_at = ?
+                   WHERE sub_id = ?""",
+                (review, model, datetime.now().isoformat(), sub_id),
+            )
+
+    def get_courses_with_summaries(self) -> list[dict]:
+        """Courses that have at least one detailed lecture summary."""
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT c.course_id, c.title, c.teacher
+                   FROM courses c
+                   WHERE EXISTS (
+                       SELECT 1 FROM lectures l
+                       WHERE l.course_id = c.course_id
+                         AND l.summary IS NOT NULL AND l.summary != ''
+                   )
+                   ORDER BY c.course_id"""
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_lectures_missing_review(self, limit: int | None = None) -> list[dict]:
+        """Summarized lectures that do not have a condensed review yet.
+
+        Newest first so the courses a student is currently reviewing get
+        their review pages before older semesters.  ``limit`` caps the
+        per-run LLM work (``-1`` in SQLite means unlimited).
+        """
+        lim = limit if limit and limit > 0 else -1
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT l.sub_id, l.course_id, l.sub_title, l.summary,
+                          c.title AS course_title
+                   FROM lectures l
+                   JOIN courses c ON c.course_id = l.course_id
+                   WHERE l.summary IS NOT NULL AND l.summary != ''
+                     AND (l.review IS NULL OR l.review = '')
+                   ORDER BY l.processed_at DESC, CAST(l.sub_id AS INTEGER) DESC
+                   LIMIT ?""",
+                (lim,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_course_review_lectures(self, course_id: str) -> list[dict]:
+        """All summarized lectures of a course, in chronological order.
+
+        Only review text is loaded — the course-level sheet is built from
+        the per-lecture reviews, so loading every detailed summary here
+        would waste memory on large databases.  Rows without a ``review``
+        are included so the caller can tell whether the input set is
+        complete yet.
+        """
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT sub_id, sub_title, date, review
+                   FROM lectures
+                   WHERE course_id = ?
+                     AND summary IS NOT NULL AND summary != ''
+                   ORDER BY CAST(sub_id AS INTEGER) ASC""",
+                (course_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_course_review(self, course_id: str) -> dict | None:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM course_reviews WHERE course_id = ?",
+                (course_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_course_review(self, course_id: str, content: str,
+                             source_hash: str, model: str):
+        """Create or replace the course-level exam sheet."""
+        with self._lock, self.conn:
+            self.conn.execute(
+                """INSERT INTO course_reviews
+                       (course_id, content, source_hash, model, generated_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(course_id) DO UPDATE SET
+                       content = excluded.content,
+                       source_hash = excluded.source_hash,
+                       model = excluded.model,
+                       generated_at = excluded.generated_at""",
+                (course_id, content, source_hash, model,
+                 datetime.now().isoformat()),
+            )
+
     def get_lecture(self, sub_id: str) -> dict | None:
         """Get a single lecture row by sub_id."""
         with self._lock:

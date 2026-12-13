@@ -24,9 +24,17 @@ CREATE TABLE IF NOT EXISTS lectures (
     course_id TEXT NOT NULL,
     sub_title TEXT, date TEXT,
     transcript TEXT, summary TEXT,
+    review TEXT, review_model TEXT, review_at TEXT,
     processed_at TEXT, emailed_at TEXT,
     error_msg TEXT, error_count INTEGER DEFAULT 0,
     error_stage TEXT, summary_model TEXT
+);
+CREATE TABLE IF NOT EXISTS course_reviews (
+    course_id TEXT PRIMARY KEY,
+    content TEXT,
+    source_hash TEXT,
+    model TEXT,
+    generated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS ppt_pages (
     sub_id TEXT NOT NULL,

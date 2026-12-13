@@ -287,12 +287,15 @@ async function _triggerDeleteWorkflow(owner, repo, ref, token, courseIds, subIds
 }
 
 async function _triggerExportWorkflow(
-  owner, repo, ref, token, courseId, exportType, subIds
+  owner, repo, ref, token, courseId, exportType, subIds, review
 ) {
   // Fires the existing .github/workflows/export.yml workflow_dispatch.
   // The workflow runs scripts/export_course.py (WeasyPrint) and emails
   // the resulting PDF to RECEIVER_EMAIL — same output the user gets when
   // triggering the workflow manually from the Actions UI.
+  //
+  // `review` switches the export from detailed summaries to the condensed
+  // exam-review content (course-level sheet + per-lecture review notes).
   //
   // Requires the PAT to grant Actions: Write (in addition to Contents:RW).
   const url = `${_GH_API}/repos/${owner}/${repo}/actions/workflows/export.yml/dispatches`;
@@ -302,6 +305,7 @@ async function _triggerExportWorkflow(
       course_id: String(courseId),
       export_type: exportType || "PDF",
       sub_ids: subIds || "",
+      review: !!review,
     },
   };
   const res = await fetch(url, {

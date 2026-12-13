@@ -1,5 +1,12 @@
 import os
 
+def _env_int(name: str, default: int) -> int:
+    """Read an integer env var without crashing on a malformed value."""
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
 STUDENT_ID = os.environ.get("StuId", "")
 PASSWORD = os.environ.get("UISPsw", "")
 TOTP_SECRET = os.environ.get("UIS_TOTP_SECRET", "").strip()
@@ -179,6 +186,17 @@ COURSE_IDS = [
     for c in os.environ.get("COURSE_IDS", "").split(",")
     if c.strip()
 ]
+
+# ── 期末复习版（浓缩笔记）──────────────────────────────────────────────
+# 每次运行在摘要与邮件之后自动生成：
+#   1. lectures.review — 每个课次的“复习速览”（约为详细摘要的 1/5）
+#   2. course_reviews — 每门课的课程级考前提纲（由各课次复习速览整合）
+# REVIEW_ENABLED=0 可关闭；REVIEW_MAX_PER_RUN 限制单次运行生成的课次数，
+# 避免首次启用时一次消耗过多 LLM 配额（剩余部分后续运行继续补齐）。
+REVIEW_ENABLED = os.environ.get("REVIEW_ENABLED", "1").strip().lower() not in (
+    "0", "false", "no", "off",
+)
+REVIEW_MAX_PER_RUN = _env_int("REVIEW_MAX_PER_RUN", 60)
 
 # 学期级课程目录爬取（已弃用 — main.py 现在自动发现所有学期）。
 # 保留此变量仅用于兼容老部署环境，新部署无需设置。

@@ -73,6 +73,9 @@ jobs:
                 sqlite3 data/icourse.db "DELETE FROM ppt_pages WHERE sub_id='$sid'"
                 sqlite3 data/icourse.db "DELETE FROM lectures WHERE sub_id='$sid'"
               done
+              # The course-level exam sheet is built from lecture reviews;
+              # drop it so the next run regenerates from what remains.
+              sqlite3 data/icourse.db "DELETE FROM course_reviews WHERE course_id='$cid'"
               remaining=$(sqlite3 data/icourse.db "SELECT COUNT(*) FROM lectures WHERE course_id='$cid'")
               echo "  $remaining lecture(s) remaining for course $cid"
               if [ "$remaining" -eq 0 ]; then
@@ -84,6 +87,7 @@ jobs:
               count=$(sqlite3 data/icourse.db "SELECT COUNT(*) FROM lectures WHERE course_id='$cid'")
               sqlite3 data/icourse.db "DELETE FROM ppt_pages WHERE sub_id IN (SELECT sub_id FROM lectures WHERE course_id='$cid')"
               sqlite3 data/icourse.db "DELETE FROM lectures WHERE course_id='$cid'"
+              sqlite3 data/icourse.db "DELETE FROM course_reviews WHERE course_id='$cid'"
               sqlite3 data/icourse.db "DELETE FROM courses WHERE course_id='$cid'"
               echo "  Removed $count lecture(s) for course $cid"
             fi

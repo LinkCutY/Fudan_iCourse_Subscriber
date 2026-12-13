@@ -372,17 +372,23 @@ def _build_shard_db(source_db: str, course_ids: list[str],
                 (row["course_id"], row["title"], row["teacher"]),
             )
 
-        for table in ("lectures", "ppt_pages"):
+        for table in ("lectures", "ppt_pages", "course_reviews"):
             if table == "lectures":
                 rows = src.execute(
                     f"SELECT * FROM lectures WHERE course_id IN ({placeholders})",
                     course_ids,
                 ).fetchall()
-            else:
+            elif table == "ppt_pages":
                 rows = src.execute(
                     f"""SELECT pp.* FROM ppt_pages pp
                         JOIN lectures l ON pp.sub_id = l.sub_id
                         WHERE l.course_id IN ({placeholders})""",
+                    course_ids,
+                ).fetchall()
+            else:
+                rows = src.execute(
+                    f"SELECT * FROM course_reviews "
+                    f"WHERE course_id IN ({placeholders})",
                     course_ids,
                 ).fetchall()
             if not rows:
@@ -539,7 +545,8 @@ def _migrate_shard_schema(target: sqlite3.Connection) -> None:
             "(key TEXT PRIMARY KEY, value TEXT)"
         )
 
-    for table in ("lectures", "ppt_pages", "courses", "all_courses", "meta"):
+    for table in ("lectures", "ppt_pages", "courses", "all_courses", "meta",
+                  "course_reviews"):
         main_cols = {
             row[1] for row in target.execute(
                 f"PRAGMA table_info('{table}')"
@@ -620,6 +627,17 @@ def reassemble_database(
                         "INSERT OR IGNORE INTO main.ppt_pages "
                         "SELECT * FROM shard.ppt_pages"
                     )
+                    # ``course_reviews`` is newer than the sharded format;
+                    # shards written before it shipped have no such table.
+                    has_course_reviews = target.execute(
+                        "SELECT 1 FROM shard.sqlite_master "
+                        "WHERE type='table' AND name='course_reviews'"
+                    ).fetchone()
+                    if has_course_reviews:
+                        target.execute(
+                            "INSERT OR IGNORE INTO main.course_reviews "
+                            "SELECT * FROM shard.course_reviews"
+                        )
                     # all_courses and meta are only ever populated in
                     # the meta shard, but INSERT OR IGNORE makes this
                     # safe even if a course-data shard happened to

@@ -5,6 +5,7 @@ Usage:
     python scripts/export_course.py --course-id 30004,30005
     python scripts/export_course.py --course-id 30004,30005 --pdf
     python scripts/export_course.py --course-id 30004 --sub-ids 1,2,5
+    python scripts/export_course.py --course-id 30004 --pdf --review
 
 Options:
     --course-id   Comma-separated course IDs to export (required).
@@ -13,6 +14,9 @@ Options:
                   frontend "导出" dialog to honour per-lecture selection.
     --pdf         Convert summaries to PDF and send as attachment.
                   Without this flag the summaries are sent as HTML emails.
+    --review      Export the condensed exam-review notes instead of the
+                  detailed summaries.  With no --sub-ids filter, the
+                  course-level review sheet is prepended.
     --db          Database path (default: data/icourse.db).
 
 When multiple course IDs are given:
@@ -51,7 +55,8 @@ _PDF_LATEX_CSS = (
 
 
 def _build_html(course_title: str, teacher: str, lectures: list[dict],
-                pdf: bool = False, cid_images: dict | None = None) -> str:
+                pdf: bool = False, cid_images: dict | None = None,
+                course_review: str | None = None) -> str:
     """Build a complete styled HTML document from course summaries.
 
     Args:
@@ -59,12 +64,18 @@ def _build_html(course_title: str, teacher: str, lectures: list[dict],
                     embedded via CID references.  The dict is populated with
                     ``{cid_name: png_bytes}`` entries for the caller to attach
                     to the MIME message.
+        course_review: Optional course-level exam sheet rendered before the
+                    per-lecture content (review export mode).
     """
     body_parts = [
         f"<h1>{escape(course_title)}</h1>",
         f"<p>任课教师：{escape(teacher)}</p>",
         "<hr>",
     ]
+    if course_review:
+        body_parts.append("<h2>课程复习提纲</h2>")
+        body_parts.append(_md_to_html(course_review, cid_images=cid_images))
+        body_parts.append("<hr>")
     for lec in lectures:
         body_parts.append(
             f"<h2>{escape(lec['sub_title'])} "
@@ -84,13 +95,17 @@ def _build_html(course_title: str, teacher: str, lectures: list[dict],
     )
 
 
-def _build_plain(course_title: str, teacher: str, lectures: list[dict]) -> str:
+def _build_plain(course_title: str, teacher: str, lectures: list[dict],
+                 course_review: str | None = None) -> str:
     """Build a plain-text version of the summaries."""
     parts = [
         f"# 课程：{course_title}",
         f"任课教师：{teacher}",
         # "=" * 40,
     ]
+    if course_review:
+        parts.append("## 课程复习提纲")
+        parts.append(course_review)
     for lec in lectures:
         # parts.append(f"\n{'─' * 40}")
         parts.append(f"## {lec['sub_title']} ({lec['date']})")
@@ -185,16 +200,21 @@ def _safe_filename(title: str) -> str:
 
 
 def _query_course(db: Database, course_id: str,
-                  sub_ids: list[str] | None = None) -> tuple[str, str, list[dict]] | None:
+                  sub_ids: list[str] | None = None,
+                  review: bool = False) -> tuple[str, str, list[dict]] | None:
     """Return ``(course_title, teacher, lectures)`` for *course_id*.
 
-    Returns ``None`` if the course is missing or has no summaries.
+    Returns ``None`` if the course is missing or has no exportable content.
 
     Args:
         sub_ids: When provided, restrict the result to lectures whose
                  ``sub_id`` is in the list.  String comparison — pass the
                  same form the database stores (the schema treats sub_id
                  as TEXT/INTEGER interchangeably).
+        review: Export the condensed exam-review notes instead of the
+                 detailed summaries.  Lectures without a review are
+                 skipped so the output never silently falls back to the
+                 long version.
     """
     course = db.conn.execute(
         "SELECT * FROM courses WHERE course_id = ?", (course_id,)
@@ -207,24 +227,48 @@ def _query_course(db: Database, course_id: str,
     teacher = course["teacher"]
 
     rows = db.conn.execute(
-        """SELECT sub_id, sub_title, date, summary
+        """SELECT sub_id, sub_title, date, summary, review
            FROM lectures
            WHERE course_id = ? AND summary IS NOT NULL
+             AND summary != ''
            ORDER BY CAST(sub_id AS INTEGER) ASC""",
         (course_id,),
     ).fetchall()
     lectures = [dict(row) for row in rows]
+
+    if review:
+        lectures = [
+            lec for lec in lectures
+            if (lec.get("review") or "").strip()
+        ]
+        for lec in lectures:
+            lec["summary"] = lec["review"]
 
     if sub_ids:
         wanted = {str(s) for s in sub_ids}
         lectures = [lec for lec in lectures if str(lec["sub_id"]) in wanted]
 
     if not lectures:
-        print(f"No summaries found for course {course_id} ({course_title}) – skipping.")
+        kind = "review notes" if review else "summaries"
+        print(f"No {kind} found for course {course_id} ({course_title}) – skipping.")
         return None
 
-    print(f"Found {len(lectures)} summarized lecture(s) for {course_title}.")
+    kind = "reviewed" if review else "summarized"
+    print(f"Found {len(lectures)} {kind} lecture(s) for {course_title}.")
     return course_title, teacher, lectures
+
+
+def _query_course_review(db: Database, course_id: str) -> str | None:
+    """Return the course-level exam sheet, if this DB has one."""
+    try:
+        row = db.conn.execute(
+            "SELECT content FROM course_reviews WHERE course_id = ?",
+            (course_id,),
+        ).fetchone()
+    except Exception:
+        # Older database without the course_reviews table.
+        return None
+    return row["content"] if row and row["content"] else None
 
 
 def main():
@@ -250,6 +294,11 @@ def main():
         help="Export as Markdown attachment instead of HTML email (experimental)",
     )
     parser.add_argument(
+        "--review",
+        action="store_true",
+        help="Export condensed exam-review notes instead of detailed summaries",
+    )
+    parser.add_argument(
         "--db", default="data/icourse.db",
         help="Database path (default: data/icourse.db)",
     )
@@ -272,6 +321,11 @@ def main():
     if sub_ids:
         print(f"Filtering to {len(sub_ids)} sub_id(s): {', '.join(sub_ids)}")
 
+    subject_prefix = (
+        "[iCourse 复习版导出] " if args.review else "[iCourse 课程摘要导出] "
+    )
+    file_suffix = "review" if args.review else "summaries"
+
     if not config.SMTP_EMAIL or not config.SMTP_PASSWORD or not config.RECEIVER_EMAIL:
         print("Email configuration incomplete. Set SMTP_EMAIL, SMTP_PASSWORD, RECEIVER_EMAIL.")
         sys.exit(1)
@@ -287,24 +341,30 @@ def main():
         attachments: list[tuple[bytes, str]] = []
         titles: list[str] = []
         for cid in course_ids:
-            result = _query_course(db, cid, sub_ids=sub_ids)
+            result = _query_course(db, cid, sub_ids=sub_ids,
+                                   review=args.review)
             if result is None:
                 continue
             course_title, teacher, lectures = result
             titles.append(course_title)
 
-            html = _build_html(course_title, teacher, lectures, pdf=True)
+            course_review = (
+                _query_course_review(db, cid)
+                if args.review and not sub_ids else None
+            )
+            html = _build_html(course_title, teacher, lectures, pdf=True,
+                               course_review=course_review)
             print(f"Generating PDF for {course_title}...")
             pdf_bytes = weasyprint.HTML(string=html).write_pdf()
-            filename = f"{_safe_filename(course_title)}_summaries.pdf"
+            filename = f"{_safe_filename(course_title)}_{file_suffix}.pdf"
             attachments.append((pdf_bytes, filename))
             print(f"  PDF ready ({len(pdf_bytes)} bytes): {filename}")
 
         if not attachments:
-            print("No courses with summaries found – nothing to send.")
+            print("No courses with exportable content found – nothing to send.")
             sys.exit(0)
 
-        subject = "[iCourse 课程摘要导出] " + ", ".join(titles)
+        subject = subject_prefix + ", ".join(titles)
         total_bytes = sum(len(b) for b, _ in attachments)
         print(f"Sending email with {len(attachments)} PDF(s) ({total_bytes} bytes)...")
         _send_pdf_email(subject, attachments)
@@ -315,23 +375,31 @@ def main():
         attachments: list[tuple[bytes, str]] = []
         titles: list[str] = []
         for cid in course_ids:
-            result = _query_course(db, cid, sub_ids=sub_ids)
+            result = _query_course(db, cid, sub_ids=sub_ids,
+                                   review=args.review)
             if result is None:
                 continue
             course_title, teacher, lectures = result
             titles.append(course_title)
 
-            markdown:str = _build_plain(course_title, teacher, lectures)
+            course_review = (
+                _query_course_review(db, cid)
+                if args.review and not sub_ids else None
+            )
+            markdown: str = _build_plain(
+                course_title, teacher, lectures,
+                course_review=course_review,
+            )
             markdown_bytes = markdown.encode("utf-8")
-            filename = f"{_safe_filename(course_title)}_summaries.md"
+            filename = f"{_safe_filename(course_title)}_{file_suffix}.md"
             attachments.append((markdown_bytes, filename))
             print(f"  Markdown ready ({len(markdown_bytes)} bytes): {filename}")
 
         if not attachments:
-            print("No courses with summaries found – nothing to send.")
+            print("No courses with exportable content found – nothing to send.")
             sys.exit(0)
 
-        subject = "[iCourse 课程摘要导出] " + ", ".join(titles)
+        subject = subject_prefix + ", ".join(titles)
         total_bytes = sum(len(b) for b, _ in attachments)
         print(f"Sending email with {len(attachments)} MD(s) ({total_bytes} bytes)...")
         _send_md_email(subject, attachments)
@@ -341,16 +409,23 @@ def main():
         # Email mode: one CID-embedded HTML email per course
         sent = 0
         for cid in course_ids:
-            result = _query_course(db, cid, sub_ids=sub_ids)
+            result = _query_course(db, cid, sub_ids=sub_ids,
+                                   review=args.review)
             if result is None:
                 continue
             course_title, teacher, lectures = result
 
+            course_review = (
+                _query_course_review(db, cid)
+                if args.review and not sub_ids else None
+            )
             cid_images: dict[str, bytes] = {}
             html = _build_html(course_title, teacher, lectures,
-                               cid_images=cid_images)
-            plain = _build_plain(course_title, teacher, lectures)
-            subject = f"[iCourse 课程摘要导出] {course_title}"
+                               cid_images=cid_images,
+                               course_review=course_review)
+            plain = _build_plain(course_title, teacher, lectures,
+                                 course_review=course_review)
+            subject = f"{subject_prefix}{course_title}"
 
             print(f"Sending HTML email for {course_title}...")
             if cid_images:
@@ -360,7 +435,7 @@ def main():
             sent += 1
 
         if sent == 0:
-            print("No courses with summaries found – nothing to send.")
+            print("No courses with exportable content found – nothing to send.")
             sys.exit(0)
 
 

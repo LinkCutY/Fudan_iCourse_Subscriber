@@ -24,6 +24,7 @@ from src.pipeline.lecture_runner import LectureRunner
 from src.runtime.reporter import Reporter
 from src.runtime.scheduler import Scheduler
 from src.ai.summarizer import Summarizer
+from src.ai.reviewer import generate_reviews
 from src.ai.transcriber import Transcriber
 from src.api.webvpn import SecondFactorError, WebVPNSession
 
@@ -229,6 +230,36 @@ def _send_email(emailer: Emailer | None, db: Database, reporter: Reporter,
         traceback.print_exc()
 
 
+def _generate_reviews(db: Database, summarizer: Summarizer | None,
+                      reporter: Reporter) -> None:
+    """Backfill condensed review notes after the email has gone out.
+
+    Runs last on purpose: review generation is an extra LLM pass and must
+    never delay or block the daily summary email.  Failures are retried on
+    the next scheduled run.
+    """
+    if not config.REVIEW_ENABLED:
+        reporter.info("[Review] REVIEW_ENABLED=0, skipping review generation.")
+        return
+    if summarizer is None:
+        return
+    try:
+        stats = generate_reviews(
+            db, summarizer, reporter,
+            max_lectures=config.REVIEW_MAX_PER_RUN,
+        )
+        reporter.info(
+            "[Review] 本次生成：课次复习 "
+            f"{stats['lecture_reviews']} 条，课程提纲 "
+            f"{stats['course_reviews']} 份，失败 {stats['failed']} 次，"
+            f"待补齐课程 {stats['course_pending']} 门"
+            + ("，已因连续失败中止" if stats["aborted"] else "")
+        )
+    except Exception:
+        reporter.info("[Review] 复习版生成异常：")
+        traceback.print_exc()
+
+
 def _crawl_semester_catalog(client: ICourseClient, db: Database,
                             reporter: Reporter) -> None:
     """Discover semesters on every run and fetch catalogs for new terms.
@@ -339,6 +370,7 @@ def run():
         scheduler.shutdown()
 
     _send_email(emailer, db, reporter, email_items)
+    _generate_reviews(db, summarizer, reporter)
     reporter.run_footer()
 
 
