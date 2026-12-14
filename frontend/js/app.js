@@ -652,6 +652,131 @@ document.addEventListener("alpine:init", () => {
       }
     },
 
+    /* ── In-browser "Save as PDF" ───────────────────────────────────── *
+       The browser has no standard DOM→PDF API.  Opening the print dialog
+       with a dedicated print-only article is the reliable path: text stays
+       selectable, CJK fonts come from the OS, and KaTeX renders normally
+       (unlike html2canvas screenshots, which produced blank pages in the
+       project's earlier attempt). */
+    _printRoot() {
+      return document.getElementById("print-root");
+    },
+    _printCleanup() {
+      document.body.classList.remove("printing");
+      var root = this._printRoot();
+      if (root) root.innerHTML = "";
+    },
+    _buildPrintDocument(selected, reviewMode, courseReview) {
+      var root = this._printRoot();
+      if (!root) return;
+      root.innerHTML = "";
+
+      var title = document.createElement("h1");
+      title.className = "print-course-title";
+      title.textContent = this.currentCourse?.title || "课程";
+      root.appendChild(title);
+
+      var meta = document.createElement("p");
+      meta.className = "print-meta";
+      var metaParts = [];
+      if (this.currentCourse?.teacher) metaParts.push(this.currentCourse.teacher);
+      metaParts.push(reviewMode ? "期末复习版" : "课程摘要");
+      metaParts.push(new Date().toLocaleString());
+      meta.textContent = metaParts.join(" · ");
+      root.appendChild(meta);
+
+      var addSection = (heading, bodyMd, subtext) => {
+        var section = document.createElement("section");
+        section.className = "print-lecture";
+        var h2 = document.createElement("h2");
+        h2.textContent = heading;
+        section.appendChild(h2);
+        if (subtext) {
+          var sub = document.createElement("p");
+          sub.className = "print-meta";
+          sub.textContent = subtext;
+          section.appendChild(sub);
+        }
+        var body = document.createElement("div");
+        body.className = "prose";
+        body.innerHTML = this.renderMd(bodyMd || "");
+        section.appendChild(body);
+        root.appendChild(section);
+      };
+
+      if (courseReview) {
+        addSection("课程复习提纲", courseReview,
+          "AI 整合自各课次复习速览");
+      }
+      selected.forEach((lec) => {
+        addSection(
+          lec.sub_title || "Untitled",
+          reviewMode ? (lec.review || "") : (lec.summary || ""),
+          lec.date || "",
+        );
+      });
+    },
+    _printNow() {
+      var root = this._printRoot();
+      if (!root) return;
+      document.body.classList.add("printing");
+      this.$nextTick(() => {
+        this.activateKaTeX(root);
+        var cleanup = () => {
+          window.removeEventListener("afterprint", cleanup);
+          this._printCleanup();
+        };
+        window.addEventListener("afterprint", cleanup);
+        window.setTimeout(() => {
+          try {
+            window.print();
+          } finally {
+            // afterprint is not reliable everywhere (older Safari in
+            // particular); restore the page shortly after print returns.
+            window.setTimeout(cleanup, 500);
+          }
+        }, 200);
+      });
+    },
+    downloadSelectedPdf() {
+      var selected = this.getExportableLectures().filter(
+        (lec) => this.exportSelection[lec.sub_id]
+      );
+      if (!selected.length) {
+        this._toast("请至少选择一节课程", "error");
+        return;
+      }
+      var all = this.getExportableLectures();
+      var courseReview = null;
+      if (this.exportReview && selected.length === all.length
+          && this.currentCourse) {
+        var row = ICS.db.getCourseReview(this.currentCourse.course_id);
+        courseReview = row ? row.content : null;
+      }
+      this.exportDialogOpen = false;
+      this._buildPrintDocument(selected, this.exportReview, courseReview);
+      this._printNow();
+      this._toast(
+        "已打开打印窗口，选择「另存为 PDF」即可保存",
+        "success"
+      );
+    },
+    downloadCourseReviewPdf() {
+      if (!this.courseReviewLectures.length) {
+        this._toast("暂无复习速览可导出", "error");
+        return;
+      }
+      this._buildPrintDocument(
+        this.courseReviewLectures, true,
+        this.currentCourseReview ? this.currentCourseReview.content : null,
+      );
+      this._printNow();
+      this._toast(
+        "已打开打印窗口，选择「另存为 PDF」即可保存",
+        "success"
+      );
+    },
+
     getDeletableLectures() {
       return (this.lectures || []).filter((lec) => lec.state === "ready");
     },

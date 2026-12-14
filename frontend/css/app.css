@@ -266,3 +266,64 @@ button.agent-citation:hover, button.agent-citation:focus-visible { text-decorati
   font-size: .875rem;
 }
 .agent-settings .agent-remember { display: flex; align-items: center; gap: .4rem; }
+
+/* ── In-browser PDF export (browser print → Save as PDF) ──────────────
+   The app fills #print-root with a clean article, adds body.printing,
+   then calls window.print(). @media print hides everything else, so the
+   resulting PDF contains only the selected summaries/reviews. */
+#print-root { display: none; }
+
+@media print {
+  @page { size: A4; margin: 16mm 14mm; }
+  html, body { background: #fff !important; }
+  body.printing > * { display: none !important; }
+  body.printing > #print-root { display: block !important; }
+
+  #print-root {
+    color: #1a1a1a;
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11.5pt;
+    line-height: 1.7;
+  }
+  #print-root .print-course-title {
+    font-size: 20pt;
+    font-weight: 700;
+    color: #1f2d3d;
+    margin: 0 0 4pt;
+  }
+  #print-root .print-meta {
+    color: #666;
+    font-size: 9pt;
+    margin: 0 0 14pt;
+  }
+  #print-root .print-lecture + .print-lecture {
+    break-before: page;
+    page-break-before: always;
+  }
+  #print-root .print-lecture h2 {
+    font-size: 15pt;
+    font-weight: 700;
+    color: #243449;
+    margin: 0 0 6pt;
+    padding-bottom: 4pt;
+    border-bottom: 1.5pt solid #3498db;
+  }
+  #print-root .print-meta + .prose { margin-top: 10pt; }
+  #print-root .prose {
+    font-size: 11.5pt;
+    line-height: 1.7;
+    color: #1a1a1a;
+  }
+  #print-root .prose h3 { font-size: 13pt; }
+  #print-root .prose h4 { font-size: 12pt; }
+  #print-root .prose .katex-display { overflow: visible; }
+  #print-root .prose table,
+  #print-root .prose tr,
+  #print-root .prose img,
+  #print-root .prose pre {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  #print-root .prose pre { white-space: pre-wrap; }
+  #print-root .prose a { color: inherit; text-decoration: none; }
+}

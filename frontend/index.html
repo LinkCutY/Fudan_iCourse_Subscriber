@@ -379,6 +379,16 @@
 
   <!-- ─── COURSE REVIEW ─── -->
   <div x-show="view === 'review'" class="view-enter max-w-2xl mx-auto p-4">
+    <!-- Client-side PDF export: course sheet + every per-lecture review -->
+    <div class="flex justify-end mb-3">
+      <button @click="downloadCourseReviewPdf()"
+              id="download-pdf-review"
+              :disabled="courseReviewLectures.length === 0"
+              class="text-sm px-3 py-1.5 rounded-lg bg-indigo-500 text-white hover:bg-indigo-600 disabled:opacity-50 disabled:cursor-default">
+        下载 PDF
+      </button>
+    </div>
+
     <!-- Course-level exam sheet -->
     <div x-show="currentCourseReview?.content" class="mb-6">
       <div class="flex items-center justify-between gap-3 mb-2">
@@ -1196,10 +1206,11 @@
 
     <div class="px-4 py-2 bg-blue-50 border-t border-blue-100 text-xs text-blue-800 leading-relaxed space-y-1">
       <p>[MD] <strong>复制 Markdown</strong>：导出所选课次的<span x-text="exportReview ? '复习速览' : '摘要'"></span>到剪贴板，纯浏览器端操作，无需网络。</p>
+      <p>[PDF] <strong>下载 PDF</strong>：直接在浏览器中打开打印窗口，选择「另存为 PDF」即可保存，无需等待后台任务。</p>
       <p>[PDF] <strong>触发后台导出</strong>：通过 GitHub Actions 生成 PDF，发送到 RECEIVER_EMAIL。预计 1-3 分钟。</p>
     </div>
 
-    <div class="px-4 py-3 border-t border-gray-100 flex justify-end gap-2">
+    <div class="px-4 py-3 border-t border-gray-100 flex flex-wrap justify-end gap-2">
       <button @click="closeExportDialog()"
               :disabled="exportingPdf"
               class="px-4 py-2 text-sm rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
@@ -1208,6 +1219,11 @@
       <button @click="exportSelectedToClipboard()"
               class="px-4 py-2 text-sm rounded-lg border border-green-300 text-green-700 hover:bg-green-50">
         复制 Markdown
+      </button>
+      <button @click="downloadSelectedPdf()"
+              id="download-pdf-dialog"
+              class="px-4 py-2 text-sm rounded-lg border border-indigo-300 text-indigo-700 hover:bg-indigo-50">
+        下载 PDF
       </button>
       <button @click="exportSelectedToPdf()"
               :disabled="exportingPdf"
@@ -1223,6 +1239,9 @@
      class="toast"
      :class="toastType === 'error' ? 'bg-red-600 text-white' : 'bg-gray-800 text-white'"
      x-text="toast"></div>
+
+<!-- Clean article source for the browser's "Save as PDF" -->
+<div id="print-root" aria-hidden="true"></div>
 
 <!-- ╔══════════════════════════════════════╗
      ║  CDN SCRIPTS                         ║
